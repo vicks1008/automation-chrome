@@ -17,9 +17,11 @@ proxy (`~/.cursor/mcp-wrappers/focus-guard.mjs`, launchd job
 **9335**; the guard forwards 9333 -> 9335 and silently neutralises the three
 commands that would pull macOS keyboard focus to Chrome and interrupt the user:
 
-- `Target.createTarget` is rewritten to `{ background: true, newWindow: true }`,
-  so every new page opens as its own **inactive window** that renders fully
-  (screenshots and lazy iframes work) without the app ever coming forward.
+- **Automation windows covering your work on macOS:** use `new_page` with
+  `background: true` through the guard. It forces `windowState: 'minimized'`
+  even for default requests and emulates focus inside the page so animation
+  frames keep running (verified 2026-12-16: Chrome 159, native window state,
+  lazy iframe and changing screenshots).
 - `Page.bringToFront` and `Target.activateTarget` are answered locally with an
   empty success result and never reach Chrome.
 - HTTP `/json/new` creates a background window; `/json/activate/<id>` is a no-op.
@@ -162,10 +164,8 @@ These hold for any site driven through this browser:
   recommend a size from the largest box (CSS px x2 for retina) and tell the
   client the focal point must survive cropping. Close your tab afterwards.
 - **`select_page` takes a numeric `pageId`**, not a string.
-- **A tab opened with `PUT /json/new` opens as a background window** (the guard
-  forces `background: true, newWindow: true`). The anti-backgrounding Chrome
-  flags keep it painting, so its child iframes load and appear in `/json/list`
-  without raising it. If an iframe target is slow to appear, poll `/json/list`;
+- **A tab opened with `PUT /json/new` uses the same guard as `new_page`.**
+  If an iframe target is slow to appear, poll `/json/list`;
   do not reach for `Page.bringToFront` (the guard blocks it anyway).
 - **Per-device visibility needs a real phone emulation.** A desktop UA at
   390 px does not prove a "hide on mobile" setting works or fails. Retest with

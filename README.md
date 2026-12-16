@@ -103,8 +103,13 @@ it), **9335** Chrome itself (internal), **9334** the on-demand stealth Chrome.
 The focus guard (`focus-guard.mjs`, launchd job
 `com.local.automation-chrome-focus-guard`) is what keeps the automation Chrome
 from stealing macOS keyboard focus: it neutralises `Target.createTarget` in the
-foreground, `Page.bringToFront`, and `Target.activateTarget`, so new pages open
-as inactive background windows that still render. Chrome must own 9335 before the
+foreground, `Page.bringToFront`, and `Target.activateTarget`. On macOS both
+WebSocket and HTTP page creation request a minimized window from the start.
+The guard holds a page-only focus emulation connection until the page closes
+so animation frames run without activating Chrome. Run `node mcp/probe-focus.mjs`
+on a Mac to test both paths against the installed guard. It creates and closes
+two blank test pages. This does not control separate browser launches or
+site-created popups. Chrome must own 9335 before the
 guard binds 9333, so `install.sh` starts Chrome first. To raise the window for a
 genuine human hand-off (a login or MFA), use `automation-chrome-focus`, which
 talks straight to 9335.

@@ -14,9 +14,8 @@
  * Fix: Chrome listens on an internal port (9335). This proxy listens on the
  * public port (9333) that `~/.cursor/mcp.json` and every workflow already use,
  * and sits between every client and Chrome:
- *   - `Target.createTarget`  -> force { background:true, newWindow:true } so the
- *     page opens as its own *inactive window*. It renders fully (screenshots and
- *     lazy iframes work) without the app ever coming to the front.
+ *   - `Target.createTarget` -> inactive window, minimized on macOS. Simulate
+ *     focus inside the new page only so Chrome keeps rendering it.
  *   - `Page.bringToFront` / `Target.activateTarget` -> answered locally with an
  *     empty result and never forwarded, so callers see success and nothing moves.
  *   - everything else is passed through byte-for-byte.
@@ -42,6 +41,11 @@ const CHROME_PORT = Number(process.env.FOCUS_GUARD_CHROME_PORT || 9335);
 const CHROME_HOST = '127.0.0.1';
 const CHROME_HTTP = `http://${CHROME_HOST}:${CHROME_PORT}`;
 const LOG_ON = process.env.FOCUS_GUARD_LOG !== '0';
+const MINIMIZE = process.platform === 'darwin';
+const WINDOW_OPTIONS = {
+  background: true, newWindow: true, focus: false,
+  ...(MINIMIZE && { windowState: 'minimized' }),
+};
 
 // Commands that, if they reach Chrome, raise the window / steal focus.
 const FOCUS_STEALING_METHODS = new Set([
@@ -75,7 +79,7 @@ function rewriteHostPort(text) {
  *   { action: 'respond', data }       answer the client locally, don't forward
  *   { action: 'forward-raw' }         forward the original frame untouched
  */
-function transformClientFrame(raw) {
+function transformClientFrame(raw, creates) {
   let msg;
   try {
     msg = JSON.parse(raw);
@@ -96,13 +100,9 @@ function transformClientFrame(raw) {
   }
 
   if (msg.method === 'Target.createTarget') {
-    msg.params = msg.params || {};
-    const already = msg.params.background === true && msg.params.newWindow === true;
-    msg.params.background = true;
-    msg.params.newWindow = true;
-    if (!already) {
-      log('BG-WINDOW Target.createTarget', msg.params.url || '(no url)');
-    }
+    msg.params = { ...msg.params, ...WINDOW_OPTIONS };
+    if (MINIMIZE) creates.add(requestKey(msg));
+    log('BG-WINDOW Target.createTarget', WINDOW_OPTIONS.windowState || 'normal');
     return { action: 'forward', data: JSON.stringify(msg) };
   }
 
@@ -110,6 +110,47 @@ function transformClientFrame(raw) {
 }
 
 // --- WebSocket proxying -----------------------------------------------------
+
+// Flattened CDP sessions can reuse request ids on the same connection.
+const requestKey = ({ sessionId, id }) => `${sessionId ?? ''}:${id}`;
+
+function readReply(data) {
+  try { return JSON.parse(data.toString()); } catch { return null; }
+}
+
+// Minimized Chrome suspends requestAnimationFrame even with the launcher's
+// anti-throttling flags. Emulation lasts only while attached, so use a page
+// socket independent of the caller (especially the short-lived HTTP bridge).
+// Chrome closes it when this target goes away. Never activate a native window.
+function keepRendering(targetId) {
+  return new Promise((resolve) => {
+    const page = new WebSocket(`ws://${CHROME_HOST}:${CHROME_PORT}/devtools/page/${targetId}`, {
+      perMessageDeflate: false, handshakeTimeout: 3000,
+    });
+    const timer = setTimeout(() => finish('emulation timed out'), 4000);
+    function finish(error) {
+      clearTimeout(timer);
+      page.off('close', closed);
+      page.off('message', receive);
+      if (error) {
+        log('page focus emulation unavailable:', error);
+        page.terminate();
+      }
+      resolve();
+    }
+    function closed() { finish('target closed'); }
+    function receive(data) {
+      const msg = readReply(data);
+      if (msg?.id === 1) finish(msg.error?.message);
+    }
+    page.once('open', () => page.send(JSON.stringify({
+      id: 1, method: 'Emulation.setFocusEmulationEnabled', params: { enabled: true },
+    })));
+    page.on('message', receive);
+    page.once('close', closed);
+    page.on('error', (err) => log('page socket error', err.message));
+  });
+}
 
 const wss = new WebSocketServer({ noServer: true });
 
@@ -150,8 +191,16 @@ function proxyWebSocket(clientWs, chromeUrl) {
     pending.length = 0;
   });
 
-  chromeWs.on('message', (data, isBinary) => {
-    // Chrome -> client is never altered.
+  const creates = new Set();
+  chromeWs.on('message', async (data, isBinary) => {
+    // Only inspect small replies while a create is outstanding. Don't parse
+    // large protocol events or screenshot payloads on this hot path.
+    if (creates.size && !isBinary && data.length < 4096) {
+      const msg = readReply(data);
+      if (msg?.id !== undefined && creates.delete(requestKey(msg)) && msg.result?.targetId) {
+        await keepRendering(msg.result.targetId);
+      }
+    }
     if (clientWs.readyState === WebSocket.OPEN) {
       clientWs.send(data, { binary: isBinary });
     }
@@ -164,7 +213,7 @@ function proxyWebSocket(clientWs, chromeUrl) {
       return;
     }
     const raw = data.toString();
-    const verdict = transformClientFrame(raw);
+    const verdict = transformClientFrame(raw, creates);
     switch (verdict.action) {
       case 'respond':
         if (clientWs.readyState === WebSocket.OPEN) {
@@ -237,7 +286,7 @@ async function createBackgroundTarget(url) {
       ws.send(JSON.stringify({
         id: 1,
         method: 'Target.createTarget',
-        params: { url: url || 'about:blank', background: true, newWindow: true },
+        params: { url: url || 'about:blank', ...WINDOW_OPTIONS },
       }));
     });
     ws.on('message', (data) => {
@@ -256,6 +305,7 @@ async function createBackgroundTarget(url) {
     });
   });
 
+  if (MINIMIZE) await keepRendering(targetId);
   // Fetch the list and return the matching entry, so the response shape (and
   // webSocketDebuggerUrl / devtoolsFrontendUrl) is exactly what a client expects.
   const listRes = await fetch(`${CHROME_HTTP}/json`);
@@ -294,6 +344,7 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         listenPort: LISTEN_PORT,
         chromePort: CHROME_PORT,
+        windowState: WINDOW_OPTIONS.windowState || 'normal',
         activeClients,
         lastActivity,
         idleSeconds: Math.round((Date.now() - lastActivity) / 1000),
@@ -344,5 +395,5 @@ server.on('clientError', (err, socket) => {
 
 server.listen(LISTEN_PORT, CHROME_HOST, () => {
   log(`listening on ${CHROME_HOST}:${LISTEN_PORT} -> Chrome ${CHROME_HTTP}`);
-  log('stripping', [...FOCUS_STEALING_METHODS].join(', '), '+ foregrounding Target.createTarget');
+  log('stripping', [...FOCUS_STEALING_METHODS].join(', '), 'window options', WINDOW_OPTIONS);
 });
