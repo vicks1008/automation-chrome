@@ -50,6 +50,14 @@ else
   info "re-run ./install.sh --update"
 fi
 
+# 1c. focus-watch returns focus when an automated Chrome takes it anyway.
+if launchctl print "gui/$(id -u)/com.local.automation-chrome-focus-watch" 2>/dev/null | grep -q '^	pid = '; then
+  pass "focus watch running (com.local.automation-chrome-focus-watch)"
+else
+  fail "focus watch is not running, so Chrome dialogs and popups can take focus"
+  info "re-run ./install.sh --update (needs swiftc: xcode-select --install)"
+fi
+
 # 2. The ports are the only real evidence the processes are alive.
 for P in "$CHROME_PORT" "$PUBLIC_PORT"; do
   if lsof -iTCP:"$P" -sTCP:LISTEN -P -n >/dev/null 2>&1; then

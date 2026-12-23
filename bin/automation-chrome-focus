@@ -17,6 +17,7 @@
  *   AUTOMATION_CHROME_DEBUG_PORT   Chrome's internal port (default 9335)
  */
 
+import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -59,6 +60,9 @@ async function main() {
     // Chrome lists the most recently active/created target first.
     target = pages[0];
   }
+
+  // 0. Tell focus-watch this raise is deliberate, or it would undo it.
+  fs.writeFileSync(`${process.env.HOME}/.cursor/mcp-wrappers/focus-handoff`, '');
 
   // 1. Select the right tab/window inside Chrome.
   try {

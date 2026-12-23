@@ -19,7 +19,7 @@
 #   ./install.sh --update        # refresh scripts, wrappers and the updater schedule
 #                                # only (what the daily updater runs). Never touches
 #                                # Chrome, skills, mcp.json or the pinned MCP version.
-#   ./install.sh --agent-only    # only the updater command + its LaunchAgent (for the
+#   ./install.sh --agent-only    # only the updater and focus-watch LaunchAgents (for the
 #                                # authoring machine, whose live scripts differ on purpose)
 #                                # (required on the machine that authored this bundle)
 
@@ -115,16 +115,47 @@ install_update_agent() {
   fi
 }
 
+WATCH_LABEL="com.local.automation-chrome-focus-watch"
+WATCH_PLIST="$LA_DIR/$WATCH_LABEL.plist"
+
+# Build and load focus-watch, which returns focus when an automated Chrome takes
+# it. Rebuilds only when the source changed, so a routine --update is a no-op.
+install_focus_watch() {
+  if ! command -v swiftc >/dev/null 2>&1; then
+    warn "swiftc not found; focus-watch skipped, so Chrome may still take focus. Run: xcode-select --install, then re-run."
+    return 0
+  fi
+  mkdir -p "$LA_DIR" "$RUNTIME_DIR"
+  local src="$REPO_DIR/mcp/focus-watch.swift" built="$RUNTIME_DIR/focus-watch.swift" tmp changed=0
+  if [[ ! -x "$RUNTIME_DIR/focus-watch" ]] || ! cmp -s "$src" "$built"; then
+    swiftc -O -o "$RUNTIME_DIR/focus-watch.new" "$src" || { warn "focus-watch did not compile; keeping the previous one."; return 0; }
+    mv "$RUNTIME_DIR/focus-watch.new" "$RUNTIME_DIR/focus-watch"
+    install -m 0644 "$src" "$built"
+    changed=1
+  fi
+  tmp="$(mktemp)"
+  sed "s|__HOME__|$HOME|g" "$REPO_DIR/launchd/$WATCH_LABEL.plist.template" >"$tmp"
+  if [[ $changed -eq 1 ]] || ! cmp -s "$tmp" "$WATCH_PLIST" || ! launchctl print "gui/$(id -u)/$WATCH_LABEL" >/dev/null 2>&1; then
+    install -m 0644 "$tmp" "$WATCH_PLIST"
+    reload_job "$WATCH_LABEL" "$WATCH_PLIST"
+    echo "    $WATCH_LABEL loaded"
+  else
+    echo "    $WATCH_LABEL already current"
+  fi
+  rm -f "$tmp"
+}
+
 # --update: refresh what the bundle ships, nothing else. The updater runs this
 # after pulling the bundle. It does not restart Chrome, rewrite mcp.json, touch
 # skills, or change the pinned chrome-devtools-mcp (the updater gates that).
 if [[ $UPDATE -eq 1 ]]; then
   command -v node >/dev/null 2>&1 || die "node not found."
   if [[ $AGENT_ONLY -eq 1 ]]; then
-    say "Installing the updater command and schedule only"
+    say "Installing the updater and focus watch only"
     mkdir -p "$BIN_DIR"
     install -m 0755 "$REPO_DIR/bin/automation-chrome-update" "$BIN_DIR/automation-chrome-update"
     install_update_agent
+    install_focus_watch
     exit 0
   fi
   say "Refreshing installed scripts (update mode)"
@@ -146,6 +177,7 @@ if [[ $UPDATE -eq 1 ]]; then
     reload_job "$GUARD_LABEL" "$GUARD_PLIST"
   fi
   install_update_agent
+  install_focus_watch
   say "Done (update mode)"
   exit 0
 fi
@@ -269,6 +301,9 @@ for _ in $(seq 1 40); do
 done
 curl -sSf --max-time 2 "$PUBLIC_URL/focus-guard/health" >/dev/null 2>&1 \
   || die "Focus guard never came up on $PUBLIC_PORT. Check $RUNTIME_DIR/focus-guard.launchd.err.log"
+
+say "Starting focus watch via launchd"
+install_focus_watch
 
 # --------------------------------------------------------------- mcp clients
 

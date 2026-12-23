@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.local.automation-chrome-focus-watch</string>
+
+  <!-- Gives macOS focus back when an automated Chrome takes it. See mcp/focus-watch.swift. -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>__HOME__/.cursor/mcp-wrappers/focus-watch</string>
+  </array>
+
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+
+  <!-- It must react before a person notices, so do not throttle it as background work. -->
+  <key>ProcessType</key>
+  <string>Interactive</string>
+
+  <key>StandardErrorPath</key>
+  <string>__HOME__/.cursor/mcp-wrappers/focus-watch.launchd.err.log</string>
+</dict>
+</plist>

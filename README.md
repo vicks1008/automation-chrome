@@ -108,11 +108,21 @@ WebSocket and HTTP page creation request a minimized window from the start.
 The guard holds a page-only focus emulation connection until the page closes
 so animation frames run without activating Chrome. Run `node mcp/probe-focus.mjs`
 on a Mac to test both paths against the installed guard. It creates and closes
-two blank test pages. This does not control separate browser launches or
-site-created popups. Chrome must own 9335 before the
+two blank test pages. Chrome must own 9335 before the
 guard binds 9333, so `install.sh` starts Chrome first. To raise the window for a
 genuine human hand-off (a login or MFA), use `automation-chrome-focus`, which
 talks straight to 9335.
+
+The guard only sees CDP commands. Chrome also activates itself for a "Leave
+site?" dialog or a page calling `window.open`, and other tools launch their own
+visible Chrome (the Playwright MCP). `focus-watch` (launchd job
+`com.local.automation-chrome-focus-watch`) covers those: when a Chrome started
+with `--remote-debugging-port` or `--remote-debugging-pipe` becomes the front
+app, it hides it and reactivates the previous app, typically within 40 ms. It
+leaves the window alone after a mouse click, Cmd-Tab, or `automation-chrome-focus`
+/ `stealth-cdp focus`, and never touches a Chrome without those flags. Run
+`node mcp/probe-focus-watch.mjs` to test it. Log:
+`~/.cursor/mcp-wrappers/focus-watch.launchd.err.log`, one line per steal.
 
 ## Layout
 
@@ -126,9 +136,11 @@ talks straight to 9335.
 | `~/.local/bin/stealth-cdp` | Drives a page over raw CDP without `Runtime.enable`, in its own Chrome on port 9334. For bot-protected sites. |
 | `~/Library/LaunchAgents/com.local.automation-chrome.plist` | Chrome (9335). Starts at login, restarts on crash (not on clean quit). |
 | `~/Library/LaunchAgents/com.local.automation-chrome-focus-guard.plist` | Focus guard (9333). Always restarts. |
+| `~/Library/LaunchAgents/com.local.automation-chrome-focus-watch.plist` | Focus watch. Always restarts. |
 | `~/.cursor/mcp-wrappers/` | Runtime dir: MCP wrapper, focus guard, pinned `node_modules` (incl. `ws`), logs, resolved flag set. |
 | `~/.cursor/mcp-wrappers/chrome-devtools-mcp-filtered.mjs` | Wrapper that monkey-patches `puppeteer.connect` for target filtering. |
 | `~/.cursor/mcp-wrappers/focus-guard.mjs` | The CDP proxy that serves 9333 and forwards to Chrome on 9335, stripping focus-stealing commands. |
+| `~/.cursor/mcp-wrappers/focus-watch` | Returns macOS focus when an automated Chrome takes it. Built from `mcp/focus-watch.swift`. |
 | `~/.cursor/mcp-wrappers/mcp-args.json` | The resolved MCP flag set. Written by the installer; read by `verify.sh`. |
 | `~/.cursor/mcp-wrappers/probe-mcp.mjs` | Boots the MCP with a candidate flag set and reports the tool surface. |
 | `~/.cursor/mcp-wrappers/gd-cookies.mjs` | Lists/clears bot-management cookies and storage for a domain, over CDP. |

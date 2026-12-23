@@ -374,6 +374,8 @@ try {
 
     case 'focus': {
       const { targetId, sessionId } = await resolveTarget();
+      // Tell focus-watch this raise is deliberate, or it would undo it.
+      fs.writeFileSync(path.join(os.homedir(), '.cursor/mcp-wrappers/focus-handoff'), '');
       await send('Target.activateTarget', { targetId });
       await send('Page.bringToFront', {}, sessionId).catch(() => {});
       console.log(`raised: ${await evaluate(sessionId, 'location.href')}`);
